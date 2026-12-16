@@ -86,7 +86,7 @@ function initializeJoinPortal() {
     });
 }
 
-function initializeEducationPortal() {
+async function initializeEducationPortal() {
     const gameGrid = document.getElementById("game-grid");
     if (!gameGrid) {
         return;
@@ -101,6 +101,48 @@ function initializeEducationPortal() {
         return;
     }
 
+    const titleStorageKey = "betterhome.education.tabTitle";
+    const iconStorageKey = "betterhome.education.tabIcon";
+    const presetsStorageKey = "betterhome.education.iconPresets";
+    const pinnedStorageKey = "betterhome.education.pinnedGames";
+    const clientIdStorageKey = "betterhome.education.clientId";
+    let clientId = "";
+    let remotePersistenceEnabled = false;
+
+    try {
+        clientId = localStorage.getItem(clientIdStorageKey) || "";
+        if (!clientId) {
+            clientId = crypto.randomUUID();
+            localStorage.setItem(clientIdStorageKey, clientId);
+        }
+    } catch (error) {
+        console.warn("Could not initialize browser storage for education preferences:", error);
+    }
+
+    if (clientId) {
+        try {
+            const response = await fetch(`/api/preferences?clientId=${encodeURIComponent(clientId)}`);
+            if (!response.ok) {
+                throw new Error(`Preferences request returned ${response.status}.`);
+            }
+            const result = await response.json();
+            remotePersistenceEnabled = result.enabled === true;
+            if (remotePersistenceEnabled && result.preferences) {
+                const preferences = result.preferences;
+                localStorage.setItem(titleStorageKey, typeof preferences.title === "string" ? preferences.title : "");
+                localStorage.setItem(iconStorageKey, typeof preferences.iconUrl === "string" ? preferences.iconUrl : "");
+                if (Array.isArray(preferences.iconPresets)) {
+                    localStorage.setItem(presetsStorageKey, JSON.stringify(preferences.iconPresets.map((url) => ({ url }))));
+                }
+                if (Array.isArray(preferences.pinnedUrls)) {
+                    localStorage.setItem(pinnedStorageKey, JSON.stringify(preferences.pinnedUrls));
+                }
+            }
+        } catch (error) {
+            console.warn("Could not load education preferences from the server; using browser storage:", error);
+        }
+    }
+
     const titleInput = document.getElementById("tab-title");
     const iconPresets = document.getElementById("icon-presets");
     const addIconPresetButton = document.getElementById("add-icon-preset");
@@ -111,9 +153,6 @@ function initializeEducationPortal() {
     const iconEditorUrl = document.getElementById("icon-editor-url");
     const iconEditorError = document.getElementById("icon-editor-error");
     const iconEditorCancel = document.getElementById("icon-editor-cancel");
-    const titleStorageKey = "betterhome.education.tabTitle";
-    const iconStorageKey = "betterhome.education.tabIcon";
-    const presetsStorageKey = "betterhome.education.iconPresets";
     const defaultPresets = [
         { url: "https://cms.instructure.com/favicon.ico" },
         { url: "https://600.ncsis.gov" },
@@ -121,6 +160,38 @@ function initializeEducationPortal() {
         { url: "https://google.com/favicon.ico" }
     ];
     let selectedIconUrl = "";
+    let presets = defaultPresets;
+    let pinnedUrls = new Set();
+    let remoteSaveTimeout = null;
+
+    function scheduleRemoteSave() {
+        if (!remotePersistenceEnabled) {
+            return;
+        }
+        window.clearTimeout(remoteSaveTimeout);
+        remoteSaveTimeout = window.setTimeout(async () => {
+            try {
+                const response = await fetch("/api/preferences", {
+                    method: "PUT",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        clientId,
+                        preferences: {
+                            title: titleInput.value,
+                            iconUrl: selectedIconUrl,
+                            iconPresets: presets.map((preset) => preset.url),
+                            pinnedUrls: Array.from(pinnedUrls)
+                        }
+                    })
+                });
+                if (!response.ok) {
+                    throw new Error(`Preferences request returned ${response.status}.`);
+                }
+            } catch (error) {
+                console.error("Could not save education preferences to the server:", error);
+            }
+        }, 300);
+    }
 
     try {
         titleInput.value = localStorage.getItem(titleStorageKey) || "";
@@ -132,6 +203,7 @@ function initializeEducationPortal() {
             localStorage.setItem(titleStorageKey, titleInput.value);
             localStorage.setItem(iconStorageKey, selectedIconUrl);
         } catch {}
+        scheduleRemoteSave();
     }
 
     function normalizePresetUrl(value) {
@@ -155,7 +227,6 @@ function initializeEducationPortal() {
         return url;
     }
 
-    let presets = defaultPresets;
     try {
         const savedValue = localStorage.getItem(presetsStorageKey);
         if (savedValue !== null) {
@@ -185,6 +256,7 @@ function initializeEducationPortal() {
         try {
             localStorage.setItem(presetsStorageKey, JSON.stringify(presets));
         } catch {}
+        scheduleRemoteSave();
     }
 
     function renderPresets() {
@@ -333,14 +405,12 @@ function initializeEducationPortal() {
     const emptyState = document.getElementById("game-empty-state");
     const gameContextMenu = document.getElementById("game-context-menu");
     const gameContextPinButton = document.getElementById("game-context-pin");
-    const pinnedStorageKey = "betterhome.education.pinnedGames";
     const searchableGames = Array.from(gameGrid.querySelectorAll(".game-button")).map((button) => ({
         button,
         name: button.textContent.trim().toLowerCase()
     }));
     searchableGames.sort((left, right) => left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: "base" }));
 
-    let pinnedUrls = new Set();
     try {
         const savedPinnedUrls = JSON.parse(localStorage.getItem(pinnedStorageKey) || "[]");
         if (Array.isArray(savedPinnedUrls)) {
@@ -353,8 +423,10 @@ function initializeEducationPortal() {
         try {
             localStorage.setItem(pinnedStorageKey, JSON.stringify(Array.from(pinnedUrls)));
         } catch {}
+        scheduleRemoteSave();
     }
 
+    scheduleRemoteSave();
     function renderGameSections() {
         const query = searchInput.value.trim().toLowerCase();
         const pinnedGames = [];
@@ -482,4 +554,6 @@ function initializeEducationPortal() {
 }
 
 initializeJoinPortal();
-initializeEducationPortal();
+initializeEducationPortal().catch((error) => {
+    console.error("Could not initialize the education portal:", error);
+});
